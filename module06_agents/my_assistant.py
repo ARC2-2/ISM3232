@@ -1,55 +1,72 @@
-HANDOFF_KEYWORDS = ["book", "reserve", "cancel", "reschedule", "change"]
+# my_assistant.py
+# Author: Aaron
+
+HANDOFF_WORDS = ["cancel", "reschedule"]
+MAX_TOOL_ROUNDS = 3
 
 
 class AppointmentAssistant:
-    """Mock appointment helper managing client inquiries via keyword rules."""
+    """An appointment helper. The model decides. The toolbox checks every request."""
 
-    def __init__(self, name, instructions, appointment_tool):
-        """Store assistant configuration, tool reference, and message history."""
+    def __init__(self, name, instructions, tools, model):
+        """Set up one helper with its own name, instructions, tools, model, and history."""
         self.name = name
         self.instructions = instructions
-        self.appointment_tool = appointment_tool
+        self.tools = tools
+        self.model = model
         self.history = []
 
     def respond(self, user_message):
-        """Log incoming message, generate a response, log it, and return it."""
+        """Record the user's message, choose a reply, record it, and return it."""
         self.history.append({"role": "user", "content": user_message})
         reply = self.choose_reply(user_message)
         self.history.append({"role": "assistant", "content": reply})
         return reply
 
     def choose_reply(self, user_message):
-        """Route message to appropriate handler based on simple rules."""
-        text = user_message.lower()
-
-        if self.needs_human(text):
-            return "I cannot make schedule changes directly. Let me transfer you to the reception desk."
-
-        if (
-            "open" in text
-            or "available" in text
-            or "schedule" in text
-            or "times" in text
-        ):
-            return self.schedule_reply(user_message)
-
-        if "hello" in text or "hi" in text:
-            return f"Hello! I am {self.name}. Ask me what appointment times are open on a given weekday."
-
-        return "I am not sure how to assist with that. I can look up open appointment times for you."
+        """Pass cancellations and changes to the front desk. Send the rest to the model."""
+        if self.needs_human(user_message.lower()):
+            return "I can't change a booking. I'm passing you to the front desk."
+        return self.model_reply()
 
     def needs_human(self, text):
-        """Determine if a request involves modifying records requiring human handling."""
-        return any(keyword in text for keyword in HANDOFF_KEYWORDS)
+        """Return True if the message asks to cancel or move a booking."""
+        for word in HANDOFF_WORDS:
+            if word in text:
+                return True
+        return False
 
-    def schedule_reply(self, user_message):
-        """Query the appointment tool to retrieve open slots for a requested day."""
-        day = self.appointment_tool.find_day(user_message)
-        if day is None:
-            return "Which day would you like to check? We offer appointments Monday through Friday."
+    def model_reply(self):
+        """Ask the model. Run each tool it asks for, then ask again, up to a limit."""
+        rounds = 0
+        while rounds < MAX_TOOL_ROUNDS:
+            tool_list = self.tools.tool_list()
+            decision = self.model.decide(self.instructions, self.history, tool_list)
+            if decision is None:
+                return "Sorry, I can't answer that right now. Please try again in a moment."
+            if "text" in decision:
+                return decision["text"]
+            name = decision["tool"]
+            arguments = decision["arguments"]
+            result = self.tools.run(name, arguments, self.history)
+            self.history.append(
+                {
+                    "role": "tool",
+                    "tool_name": name,
+                    "arguments": arguments,
+                    "content": result,
+                }
+            )
+            rounds += 1
+        return "Sorry, I couldn't finish that. I'm passing you to the front desk."
 
-        slots = self.appointment_tool.get_open_slots(day)
-        if not slots or slots == "none":
-            return f"There are no open appointment slots on {day.capitalize()}."
+    def count_user_messages(self):
+        """Return how many messages the user has sent so far."""
+        count = 0
+        for message in self.history:
+            if message["role"] == "user":
+                count += 1
+        return count
 
-        return f"Open slots for {day.capitalize()}: {slots}."
+
+AppointmentHelper = AppointmentAssistant
